@@ -1,0 +1,314 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 32 && key.matches('^[a-z0-9_]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function businessExists(userId, businessId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/businesses/$(businessId));
+    }
+
+    function tableExists(userId, businessId, tableId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/businesses/$(businessId)/tables/$(tableId));
+    }
+
+    // --- Entity Validation Blueprints (No existing() or diff() inside) ---
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'username', 'email', 'mobile', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'username', 'email', 'mobile', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidStr(data.fullName, 1, 100)
+        && isValidStr(data.username, 3, 32)
+        && data.username.matches('^[a-zA-Z0-9_]+$')
+        && isValidStr(data.email, 0, 150)
+        && isValidStr(data.mobile, 0, 20)
+        && isValidStr(data.preferredLanguage, 2, 24)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidUsernameLookup(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && isValidStr(data.email, 3, 150)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBusiness(data, userId, businessId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'category', 'address', 'mobile', 'icon', 'customerColumns', 'nextPageNumber', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'category', 'address', 'mobile', 'icon', 'customerColumns', 'nextPageNumber', 'createdAt', 'updatedAt'])
+        && data.id == businessId
+        && data.ownerId == userId
+        && isValidStr(data.name, 1, 100)
+        && isValidStr(data.category, 1, 60)
+        && isValidStr(data.address, 0, 250)
+        && isValidStr(data.mobile, 0, 20)
+        && isValidStr(data.icon, 1, 40)
+        && data.customerColumns is list
+        && data.customerColumns.size() <= 20
+        && (data.customerColumns.size() == 0 || data.customerColumns[0] is map)
+        && data.nextPageNumber is int
+        && data.nextPageNumber >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomer(data, userId, businessId, customerId) {
+      return data.keys().hasAll(['id', 'ownerId', 'businessId', 'name', 'mobile', 'address', 'pageNumber', 'customFields', 'totalBaki', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'name', 'mobile', 'address', 'pageNumber', 'customFields', 'totalBaki', 'createdAt', 'updatedAt'])
+        && data.id == customerId
+        && data.ownerId == userId
+        && data.businessId == businessId
+        && isValidStr(data.name, 1, 100)
+        && isValidStr(data.mobile, 0, 20)
+        && isValidStr(data.address, 0, 250)
+        && data.pageNumber is int
+        && data.pageNumber >= 1
+        && data.customFields is map
+        && data.totalBaki is number
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTransaction(data, userId, businessId, transactionId) {
+      return data.keys().hasAll(['id', 'ownerId', 'businessId', 'customerId', 'customerName', 'date', 'description', 'type', 'amount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'customerId', 'customerName', 'date', 'description', 'type', 'amount', 'createdAt', 'updatedAt'])
+        && data.id == transactionId
+        && data.ownerId == userId
+        && data.businessId == businessId
+        && isValidStr(data.customerId, 0, 128)
+        && isValidStr(data.customerName, 0, 100)
+        && isValidStr(data.date, 1, 30)
+        && isValidStr(data.description, 1, 200)
+        && data.type in ['credit', 'payment', 'sale', 'expense']
+        && data.amount is number
+        && data.amount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomTable(data, userId, businessId, tableId) {
+      return data.keys().hasAll(['id', 'ownerId', 'businessId', 'customerId', 'name', 'description', 'columns', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'customerId', 'name', 'description', 'columns', 'createdAt', 'updatedAt'])
+        && data.id == tableId
+        && data.ownerId == userId
+        && data.businessId == businessId
+        && isValidStr(data.customerId, 0, 128)
+        && isValidStr(data.name, 1, 100)
+        && isValidStr(data.description, 0, 250)
+        && data.columns is list
+        && data.columns.size() >= 1
+        && data.columns.size() <= 30
+        && data.columns[0] is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomTableRow(data, userId, businessId, tableId, rowId) {
+      return data.keys().hasAll(['id', 'ownerId', 'businessId', 'tableId', 'order', 'cells', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'tableId', 'order', 'cells', 'createdAt', 'updatedAt'])
+        && data.id == rowId
+        && data.ownerId == userId
+        && data.businessId == businessId
+        && data.tableId == tableId
+        && data.order is number
+        && data.cells is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    match /usernameLookup/{usernameKey} {
+      allow list: if false;
+      allow get: if isValidUsernameKey(usernameKey);
+      allow create: if isSignedIn()
+        && isValidUsernameKey(usernameKey)
+        && isValidUsernameLookup(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidUsernameKey(usernameKey)
+        && isValidUsernameLookup(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if isSignedIn()
+        && isValidUsernameKey(usernameKey)
+        && existing().uid == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow list: if false;
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'email', 'mobile', 'preferredLanguage', 'updatedAt']);
+      allow delete: if false;
+
+      match /businesses/{businessId} {
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(businessId);
+        allow create: if isOwner(userId)
+          && isValidId(businessId)
+          && isValidBusiness(incoming(), userId, businessId)
+          && incoming().createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(businessId)
+          && isValidBusiness(incoming(), userId, businessId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'address', 'mobile', 'icon', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['customerColumns', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['nextPageNumber', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(businessId);
+
+        match /customers/{customerId} {
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid && existing().businessId == businessId;
+          allow get: if isOwner(userId) && isValidId(customerId);
+          allow create: if isOwner(userId)
+            && isValidId(businessId)
+            && isValidId(customerId)
+            && isValidCustomer(incoming(), userId, businessId, customerId)
+            && incoming().createdAt == request.time
+            && businessExists(userId, businessId);
+          allow update: if isOwner(userId)
+            && isValidId(businessId)
+            && isValidId(customerId)
+            && isValidCustomer(incoming(), userId, businessId, customerId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().createdAt == existing().createdAt
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'address', 'pageNumber', 'customFields', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['totalBaki', 'updatedAt'])
+            );
+          allow delete: if isOwner(userId) && isValidId(customerId);
+        }
+
+        match /transactions/{transactionId} {
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid && existing().businessId == businessId;
+          allow get: if isOwner(userId) && isValidId(transactionId);
+          allow create: if isOwner(userId)
+            && isValidId(businessId)
+            && isValidId(transactionId)
+            && isValidTransaction(incoming(), userId, businessId, transactionId)
+            && incoming().createdAt == request.time
+            && businessExists(userId, businessId);
+          allow update: if isOwner(userId)
+            && isValidId(businessId)
+            && isValidId(transactionId)
+            && isValidTransaction(incoming(), userId, businessId, transactionId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'description', 'type', 'amount', 'customerId', 'customerName', 'updatedAt']);
+          allow delete: if isOwner(userId) && isValidId(transactionId);
+        }
+
+        match /tables/{tableId} {
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid && existing().businessId == businessId;
+          allow get: if isOwner(userId) && isValidId(tableId);
+          allow create: if isOwner(userId)
+            && isValidId(businessId)
+            && isValidId(tableId)
+            && isValidCustomTable(incoming(), userId, businessId, tableId)
+            && incoming().createdAt == request.time
+            && businessExists(userId, businessId);
+          allow update: if isOwner(userId)
+            && isValidId(businessId)
+            && isValidId(tableId)
+            && isValidCustomTable(incoming(), userId, businessId, tableId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().createdAt == existing().createdAt
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'columns', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt'])
+            );
+          allow delete: if isOwner(userId) && isValidId(tableId);
+
+          match /rows/{rowId} {
+            allow list: if isOwner(userId) && existing().ownerId == request.auth.uid && existing().businessId == businessId && existing().tableId == tableId;
+            allow get: if isOwner(userId) && isValidId(rowId);
+            allow create: if isOwner(userId)
+              && isValidId(businessId)
+              && isValidId(tableId)
+              && isValidId(rowId)
+              && isValidCustomTableRow(incoming(), userId, businessId, tableId, rowId)
+              && incoming().createdAt == request.time
+              && tableExists(userId, businessId, tableId);
+            allow update: if isOwner(userId)
+              && isValidId(businessId)
+              && isValidId(tableId)
+              && isValidId(rowId)
+              && isValidCustomTableRow(incoming(), userId, businessId, tableId, rowId)
+              && incoming().id == existing().id
+              && incoming().ownerId == existing().ownerId
+              && incoming().businessId == existing().businessId
+              && incoming().tableId == existing().tableId
+              && incoming().createdAt == existing().createdAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['order', 'cells', 'updatedAt']);
+            allow delete: if isOwner(userId) && isValidId(rowId);
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "VAANIKHATA AI",
+  "description": "Your Business. Your Books. Your Voice. Multilingual voice-first business ledger, customer katha, and custom table management app.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
